@@ -157,7 +157,7 @@ class LocalCollabExchange:
                 return code
         return None
 
-    def release_promo_bounty(self, campaign_id: str, creator_id: str) -> Tuple_or_Dict := Dict[str, Any]:
+    def release_promo_bounty(self, campaign_id: str, creator_id: str) -> Dict[str, Any]:
         for camp in self.state["campaigns"]:
             if camp["campaign_id"] == campaign_id:
                 bounty = camp.get("base_bounty", 0.0)
