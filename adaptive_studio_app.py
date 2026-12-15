@@ -2,6 +2,13 @@ import os
 import random
 import pandas as pd
 import streamlit as st
+from currency_utils import (
+    CURRENCY_META,
+    convert_from_usd,
+    format_usd_price,
+    format_usd_range,
+    get_usd_rates,
+)
 from niche_repository import NicheRepository
 from experience_generator import (
     generate_template_experience_graph,
@@ -18,55 +25,85 @@ st.set_page_config(
 repo = NicheRepository()
 exchange = LocalCollabExchange()
 
-# Seed demo pages on first boot if none exist
-if not repo.list_pages():
-    for seed_cfg in [
-        ("coach_aria_fit", "Coach Aria Fit", "coach.fitness", "90-Day Sustainable Fat Loss & Strength Coaching", "₹7,999 / 90 Days", False),
-        ("glowveda_skin", "Glowveda Botanicals", "ig_seller.skincare", "21-Day Niacinamide + Centella Barrier Repair Kit", "₹1,299 Kit", True),
-        ("aura_studio_hk", "Aura Skin & Hair Studio", "local.salon", "Signature Hydra-Glow Facial + Free Scalp Scan", "₹1,499 First Visit", True),
-        ("arjun_tech_vault", "Arjun AI & Tech", "creator.educator", "Creator Automation Templates, Studio Gear & Verified Media Kit", "₹499 Vault Pack", True),
-        ("riya_dances_vibe", "Riya Dances & Skits", "creator.entertainment", "Viral Dance Reels, Custom Fan Roasts & Local Cafe Skits", "₹199 Fan Shoutout", True),
-    ]:
-        pid, bname, npath, offer, price, disc = seed_cfg
-        repo.register_page(
-            generate_template_experience_graph(
-                pid, bname, npath, offer, price, disc, repo.get_niche_priors(npath)
-            )
-        )
+# --- SIDEBAR CURRENCY & ENGINE SETTINGS ---
+fx_rates = get_usd_rates()
+currency_codes = list(CURRENCY_META.keys())
+
+st.sidebar.title("⚡ Apexmorph ADX")
+selected_currency = st.sidebar.selectbox(
+    "Display / Checkout Currency",
+    currency_codes,
+    index=currency_codes.index("USD"),
+    format_func=lambda code: CURRENCY_META[code]["label"],
+)
+if selected_currency != "USD":
+    st.sidebar.caption(
+        f"Live FX: 1 USD = {format_usd_price(1.0, selected_currency, fx_rates, show_usd_ref=False)}"
+    )
+
+MODE_USD_TIERS = {
+    "convert_b2b": (150.0, 250.0, "/mo"),
+    "creator_pro": (19.0, 39.0, "/mo"),
+    "creator_hype": (0.0, 0.0, "/mo"),
+}
+
+def _build_mode_badge(mode_key: str) -> str:
+    low_u, high_u, suf = MODE_USD_TIERS[mode_key]
+    if mode_key == "convert_b2b":
+        return f"Commercial SaaS · {format_usd_range(low_u, high_u, suf, selected_currency, fx_rates)}"
+    if mode_key == "creator_pro":
+        return f"Freemium → {format_usd_range(low_u, high_u, suf, selected_currency, fx_rates)} Pro + Brand Kit"
+    zero_str = format_usd_price(0.0, selected_currency, fx_rates, show_usd_ref=False)
+    return f"{zero_str}{suf} Upfront · 10% Platform Take-Rate"
 
 PRODUCT_MODES = {
     "🏢 Apexmorph Convert (Coaches, IG Sellers & Local Businesses)": {
         "key": "convert_b2b",
         "tagline": "Self-learning landing pages, DM/Reel intent routing & Pay-Per-Sale Local Creator Deals.",
         "niches": ["coach.fitness", "ig_seller.skincare", "local.salon"],
-        "pricing_badge": "Commercial SaaS · $150–$250 / ₹4,999–₹14,999/mo",
         "exchange_focus": "business",
     },
     "🎓 Apexmorph Creator OS (Educators, Reviewers & Digital Sellers)": {
         "key": "creator_pro",
         "tagline": "Adaptive Smart-Bio storefronts, automated template shelves & Live Verified Brand Media Kits.",
         "niches": ["creator.educator"],
-        "pricing_badge": "Freemium → ₹999–₹2,499/mo Pro + Brand Kit",
         "exchange_focus": "creator",
     },
     "🔥 Apexmorph Hype / Drop (Dancers, Skit Makers & Vibe Creators)": {
         "key": "creator_hype",
-        "tagline": "Reel outfit/catchphrase drops, ₹199 fan shoutouts & 1-tap Local Cafe/Salon Skit Deals.",
+        "tagline": "Reel outfit/catchphrase drops, fan shoutouts & 1-tap Local Cafe/Salon Skit Deals.",
         "niches": ["creator.entertainment"],
-        "pricing_badge": "₹0/mo Upfront · 10% Platform Take-Rate",
         "exchange_focus": "creator",
     },
 }
 
-# --- SIDEBAR ---
-st.sidebar.title("⚡ Apexmorph ADX")
+# Seed demo pages on first boot using USD base prices
+SEED_PAGES_USD = [
+    ("coach_aria_fit", "Coach Aria Fit", "coach.fitness", "90-Day Sustainable Fat Loss & Strength Coaching", 99.0, " / 90 Days", False),
+    ("glowveda_skin", "Glowveda Botanicals", "ig_seller.skincare", "21-Day Niacinamide + Centella Barrier Repair Kit", 19.0, " Kit", True),
+    ("aura_studio_hk", "Aura Skin & Hair Studio", "local.salon", "Signature Hydra-Glow Facial + Free Scalp Scan", 24.0, " First Visit", True),
+    ("arjun_tech_vault", "Arjun AI & Tech", "creator.educator", "Creator Automation Templates, Studio Gear & Verified Media Kit", 9.0, " Vault Pack", True),
+    ("riya_dances_vibe", "Riya Dances & Skits", "creator.entertainment", "Viral Dance Reels, Custom Fan Roasts & Local Cafe Skits", 5.0, " Fan Shoutout", True),
+]
+
+if not repo.list_pages():
+    for pid, bname, npath, offer, price_usd, price_suffix, disc in SEED_PAGES_USD:
+        formatted_price = f"{format_usd_price(price_usd, selected_currency, fx_rates, show_usd_ref=False)}{price_suffix}"
+        repo.register_page(
+            generate_template_experience_graph(
+                pid, bname, npath, offer, formatted_price, disc, repo.get_niche_priors(npath),
+                currency=selected_currency, fx_rates=fx_rates,
+            )
+        )
+
 selected_mode_label = st.sidebar.selectbox(
     "Product Doorway (Customer View)",
     list(PRODUCT_MODES.keys()),
     index=0,
 )
 mode_cfg = PRODUCT_MODES[selected_mode_label]
-st.sidebar.info(f"**{mode_cfg['pricing_badge']}**\n\n{mode_cfg['tagline']}")
+pricing_badge = _build_mode_badge(mode_cfg["key"])
+st.sidebar.info(f"**{pricing_badge}**\n\n{mode_cfg['tagline']}")
 
 st.sidebar.divider()
 all_pages = repo.list_pages()
@@ -300,25 +337,41 @@ with tab_collab:
             creator_actor, {"pending_escrow": 0.0, "earned_total": 0.0}
         )
         w1, w2 = st.columns(2)
-        w1.metric(f"{creator_actor} · Verified Payouts Earned", f"₹{wallet['earned_total']:,.2f}")
-        w2.metric("Pending Reel Escrow Bounty", f"₹{wallet['pending_escrow']:,.2f}")
+        w1.metric(
+            f"{creator_actor} · Verified Payouts Earned",
+            format_usd_price(wallet["earned_total"], selected_currency, fx_rates, show_usd_ref=selected_currency != "USD"),
+        )
+        w2.metric(
+            "Pending Reel Escrow Bounty",
+            format_usd_price(wallet["pending_escrow"], selected_currency, fx_rates, show_usd_ref=selected_currency != "USD"),
+        )
 
         for camp in exchange.state["campaigns"]:
             cid = camp["campaign_id"]
+            price_disp = format_usd_price(camp["deal_price"], selected_currency, fx_rates, show_usd_ref=selected_currency != "USD")
+            escrow_disp = format_usd_price(camp["escrow_balance"], selected_currency, fx_rates, show_usd_ref=False)
+            gmv_disp = format_usd_price(camp["stats"]["gross_gmv"], selected_currency, fx_rates, show_usd_ref=False)
+            bounty_disp = format_usd_price(camp["base_bounty"], selected_currency, fx_rates, show_usd_ref=False)
+            payout_disp = (
+                f"Hybrid ({bounty_disp} Reel Bounty + {camp['commission_pct']:.0f}% Per Sale)"
+                if camp.get("base_bounty", 0.0) > 0
+                else f"Pay-Per-Sale ({camp['commission_pct']:.0f}% Per Sale)"
+            )
+
             with st.container(border=True):
                 top_a, top_b = st.columns([2.2, 1])
                 with top_a:
                     st.markdown(f"**{camp['business_name']}** · `{camp['city_zone']}`")
-                    st.markdown(f"#### {camp['deal_title']} (`₹{camp['deal_price']:,.0f}`)")
+                    st.markdown(f"#### {camp['deal_title']} (`{price_disp}`)")
                     st.caption(
-                        f"🏷️ **{camp['discount_badge']}** · 💰 **{camp['payout_model']}** · "
-                        f"Escrow Pool: `₹{camp['escrow_balance']:,.0f}`"
+                        f"🏷️ **{camp['discount_badge']}** · 💰 **{payout_disp}** · "
+                        f"Escrow Pool: `{escrow_disp}`"
                     )
                 with top_b:
                     st.metric(
                         "Verified Sales",
                         f"{camp['stats']['redemptions']} orders",
-                        f"₹{camp['stats']['gross_gmv']:,.0f} GMV",
+                        f"{gmv_disp} GMV",
                     )
 
                 is_claimed = creator_actor in camp["claimed_by"]
@@ -335,27 +388,28 @@ with tab_collab:
                     )
                     b_col1, b_col2, b_col3 = st.columns(3)
                     with b_col1:
-                        if st.button("💳 Simulate Online UPI Sale", key=f"upi_{cid}", use_container_width=True):
-                            res = exchange.record_attributed_sale(cid, creator_actor, "Online UPI Checkout")
+                        if st.button("💳 Simulate Online Checkout", key=f"upi_{cid}", use_container_width=True):
+                            res = exchange.record_attributed_sale(cid, creator_actor, "Online Checkout")
                             if res:
-                                st.toast(
-                                    f"Sale ₹{res['sale_amount']:.0f}! Creator +₹{res['creator_payout']:.0f} | "
-                                    f"Apexmorph +₹{res['platform_fee']:.0f}"
-                                )
+                                s_amt = format_usd_price(res["sale_amount"], selected_currency, fx_rates, show_usd_ref=False)
+                                c_pay = format_usd_price(res["creator_payout"], selected_currency, fx_rates, show_usd_ref=False)
+                                p_fee = format_usd_price(res["platform_fee"], selected_currency, fx_rates, show_usd_ref=False)
+                                st.toast(f"Sale {s_amt}! Creator +{c_pay} | Apexmorph +{p_fee}")
                                 st.rerun()
                     with b_col2:
                         if st.button("🏪 Simulate In-Store QR Scan", key=f"qr_{cid}", use_container_width=True):
                             res = exchange.record_attributed_sale(cid, creator_actor, f"Store QR ({promo_code})")
                             if res:
-                                st.toast(
-                                    f"QR Redeemed! Creator +₹{res['creator_payout']:.0f} | "
-                                    f"Business Net ₹{res['business_net']:.0f}"
-                                )
+                                c_pay = format_usd_price(res["creator_payout"], selected_currency, fx_rates, show_usd_ref=False)
+                                b_net = format_usd_price(res["business_net"], selected_currency, fx_rates, show_usd_ref=False)
+                                st.toast(f"QR Redeemed! Creator +{c_pay} | Business Net {b_net}")
                                 st.rerun()
                     with b_col3:
                         if camp["base_bounty"] > 0:
                             if st.button("🎬 Verify Reel & Release Bounty", key=f"bounty_{cid}", use_container_width=True):
-                                out = exchange.release_promo_bounty(cid, creator_actor)
+                                out = exchange.release_promo_bounty(
+                                    cid, creator_actor, currency=selected_currency, fx_rates=fx_rates
+                                )
                                 if out["ok"]:
                                     st.toast(out["msg"])
                                 else:
@@ -363,29 +417,36 @@ with tab_collab:
                                 st.rerun()
 
     with ex_col2:
-        st.markdown("### Publish New Local Business Deal")
+        st.markdown("### Publish New Local Business Deal (USD Base)")
         with st.form("new_local_deal_form"):
             b_name = st.text_input("Local Business Name", placeholder="e.g., Velvet Brew Cafe (GK-2)")
             b_zone = st.text_input("Neighborhood / City", placeholder="e.g., Greater Kailash, New Delhi")
             b_niche = st.selectbox("Business Category", ["local.salon", "local.cafe", "ig_seller.skincare", "coach.fitness"])
-            d_title = st.text_input("Special Deal / Flash Offer", placeholder="e.g., Flat 30% Off Sunday Brunch for 2")
+            d_title = st.text_input("Special Deal / Flash Offer", placeholder="e.g., Flat 30% Off Weekend Brunch for 2")
             d_badge = st.text_input("Promo Badge Copy", placeholder="e.g., Weekend Flash Pass · Limited to 50 Redemptions")
 
             p1, p2 = st.columns(2)
             with p1:
-                d_price = st.number_input("Deal Selling Price (₹)", min_value=99.0, value=799.0, step=50.0)
+                d_price_usd = st.number_input("Deal Selling Price (USD $)", min_value=1.0, value=12.0, step=1.0)
                 c_pct = st.number_input("Creator Pay-Per-Sale (%)", min_value=5.0, max_value=50.0, value=15.0, step=1.0)
             with p2:
-                b_bounty = st.number_input("Fixed Reel Bounty (₹, optional)", min_value=0.0, value=250.0, step=50.0)
-                escrow_amt = st.number_input("Escrow Deposit (₹)", min_value=500.0, value=5000.0, step=500.0)
+                b_bounty_usd = st.number_input("Fixed Reel Bounty (USD $, optional)", min_value=0.0, value=5.0, step=1.0)
+                escrow_amt_usd = st.number_input("Escrow Deposit (USD $)", min_value=10.0, value=100.0, step=10.0)
+
+            if selected_currency != "USD":
+                st.caption(
+                    f"Converted Preview ({selected_currency}): Deal {format_usd_price(d_price_usd, selected_currency, fx_rates, show_usd_ref=False)} · "
+                    f"Bounty {format_usd_price(b_bounty_usd, selected_currency, fx_rates, show_usd_ref=False)} · "
+                    f"Escrow {format_usd_price(escrow_amt_usd, selected_currency, fx_rates, show_usd_ref=False)}"
+                )
 
             if st.form_submit_button("🚀 Launch Deal & Open to Local Creators", type="primary"):
                 if not b_name.strip() or not d_title.strip():
                     st.error("Enter both the Business Name and Deal Title.")
                 else:
                     p_label = (
-                        f"Hybrid (₹{b_bounty:.0f} Reel Bounty + {c_pct:.0f}% Per Sale)"
-                        if b_bounty > 0
+                        f"Hybrid (${b_bounty_usd:.0f} Reel Bounty + {c_pct:.0f}% Per Sale)"
+                        if b_bounty_usd > 0
                         else f"Pay-Per-Sale ({c_pct:.0f}% Per Sale)"
                     )
                     exchange.create_campaign(
@@ -393,23 +454,32 @@ with tab_collab:
                         b_niche,
                         b_zone.strip() or "Local Metro",
                         d_title.strip(),
-                        d_price,
+                        d_price_usd,
                         d_badge.strip() or "Special Creator Offer",
                         p_label,
-                        b_bounty,
+                        b_bounty_usd,
                         c_pct,
-                        escrow_amt,
+                        escrow_amt_usd,
                     )
                     st.success(f"Campaign live for '{b_name.strip()}'! Local creators can now claim and promote it.")
                     st.rerun()
 
         st.divider()
-        st.markdown("### Live Split-Payout & Attribution Ledger")
+        st.markdown(f"### Live Split-Payout & Attribution Ledger ({selected_currency})")
         ledger = exchange.state.get("payout_ledger", [])
         if not ledger:
-            st.info("Simulate an online UPI checkout or in-store QR scan to see live revenue splits.")
+            st.info("Simulate an online checkout or in-store QR scan to see live revenue splits.")
         else:
-            st.dataframe(pd.DataFrame(ledger[:12]), use_container_width=True, hide_index=True)
+            formatted_ledger = []
+            for row in ledger[:12]:
+                item = dict(row)
+                for amt_key in ("sale_amount", "creator_payout", "platform_fee", "business_net"):
+                    if amt_key in item:
+                        item[amt_key] = format_usd_price(
+                            float(item[amt_key]), selected_currency, fx_rates, show_usd_ref=False
+                        )
+                formatted_ledger.append(item)
+            st.dataframe(pd.DataFrame(formatted_ledger), use_container_width=True, hide_index=True)
 
 # ==============================================================================
 # TAB 3: CREATE NEW CLIENT / CREATOR PAGE (TAILORED TO ACTIVE PRODUCT MODE)
@@ -430,10 +500,15 @@ with tab_build:
         with c2:
             new_offer = st.text_area(
                 "Core Offer / Creator Vibe",
-                placeholder="e.g., Viral Bollywood dance transitions, ₹199 custom birthday shoutouts & local cafe collabs",
+                placeholder="e.g., Viral Bollywood dance transitions, custom fan shoutouts & local cafe collabs",
             )
-            new_price = st.text_input("Primary Price Label", placeholder="e.g., ₹199")
+            new_price_usd = st.number_input("Base Price (USD $)", min_value=0.0, value=9.0, step=1.0)
             allow_disc = st.checkbox("Policy Guardrail: Allow Session Perk / Bonus Banner on Hesitation", value=True)
+
+        if selected_currency != "USD":
+            st.caption(
+                f"Converted Offer Price: {format_usd_price(new_price_usd, selected_currency, fx_rates, show_usd_ref=True)}"
+            )
 
         use_llm = st.checkbox("Use OpenRouter LLM for Custom Primed Reasoning (requires API key in sidebar)", value=False)
         submitted = st.form_submit_button("⚡ Compile Digital World Model & Publish", type="primary")
@@ -444,17 +519,20 @@ with tab_build:
             else:
                 clean_slug = new_slug.strip().lower().replace(" ", "_")
                 priors = repo.get_niche_priors(new_niche)
+                price_str = format_usd_price(new_price_usd, selected_currency, fx_rates, show_usd_ref=False)
                 if use_llm and api_key.strip():
                     graph = generate_llm_experience_graph(
                         api_key, model_id, clean_slug, new_brand.strip(),
                         new_niche, new_offer.strip() or "Signature Offer",
-                        new_price.strip() or "₹199", allow_disc, priors
+                        price_str, allow_disc, priors,
+                        currency=selected_currency, fx_rates=fx_rates,
                     )
                 else:
                     graph = generate_template_experience_graph(
                         clean_slug, new_brand.strip(), new_niche,
                         new_offer.strip() or "Signature Offer",
-                        new_price.strip() or "₹199", allow_disc, priors
+                        price_str, allow_disc, priors,
+                        currency=selected_currency, fx_rates=fx_rates,
                     )
                 repo.register_page(graph)
                 st.success(

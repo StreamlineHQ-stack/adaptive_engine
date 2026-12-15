@@ -1,7 +1,8 @@
 import json
 import re
+from typing import Any, Dict, Optional
 import requests
-from typing import Dict, Any
+from currency_utils import format_usd_price, get_usd_rates
 
 OPENROUTER_CHAT_URL = "https://openrouter.ai/api/v1/chat/completions"
 
@@ -26,8 +27,13 @@ def generate_template_experience_graph(
     price_label: str,
     allow_discount: bool,
     niche_priors: Dict[str, Any],
+    currency: str = "USD",
+    fx_rates: Optional[Dict[str, float]] = None,
 ) -> Dict[str, Any]:
     """Instant zero-cost Primed Reasoning compiler seeded with live Niche Repository priors."""
+    active_rates = fx_rates or get_usd_rates()
+    skit_price_str = format_usd_price(24.0, currency, active_rates, show_usd_ref=False)
+
     if niche_path == "creator.entertainment":
         blocks = {
             "hero": [
@@ -36,7 +42,7 @@ def generate_template_experience_graph(
                     "archetype": "reel_vibe_match",
                     "intent_tags": ["reel_hook", "general"],
                     "headline": f"{brand_name} Official Drop: Get the Exact Hoodie, Sneakers & Catchphrase Merch From Today's Reel",
-                    "subhead": f"{offer_summary} — tap below for instant UPI/COD checkout or custom fan shoutouts.",
+                    "subhead": f"{offer_summary} — tap below for instant checkout or custom fan shoutouts.",
                 },
                 {
                     "id": "h_fan_gig",
@@ -88,14 +94,14 @@ def generate_template_experience_graph(
                     "archetype": "micro_gig_upi",
                     "friction": "low",
                     "audience": "fan",
-                    "label": f"Order Custom Fan Shoutout / Duet ({price_label}) · Instant UPI",
+                    "label": f"Order Custom Fan Shoutout / Duet ({price_label}) · Instant Checkout",
                 },
                 {
                     "id": "cta_sponsor_skit",
                     "archetype": "book_local_skit",
                     "friction": "high",
                     "audience": "sponsor",
-                    "label": "Book Local Brand Skit-in-a-Box (₹1,499 · Escrow Protected)",
+                    "label": f"Book Local Brand Skit-in-a-Box ({skit_price_str} · Escrow Protected)",
                 },
             ],
         }
@@ -403,9 +409,12 @@ def generate_llm_experience_graph(
     price_label: str,
     allow_discount: bool,
     niche_priors: Dict[str, Any],
+    currency: str = "USD",
+    fx_rates: Optional[Dict[str, float]] = None,
 ) -> Dict[str, Any]:
     base = generate_template_experience_graph(
-        page_id, brand_name, niche_path, offer_summary, price_label, allow_discount, niche_priors
+        page_id, brand_name, niche_path, offer_summary, price_label, allow_discount, niche_priors,
+        currency=currency, fx_rates=fx_rates,
     )
     if not api_key.strip():
         return base
@@ -415,7 +424,7 @@ def generate_llm_experience_graph(
 Brand/Creator: {brand_name}
 Niche: {niche_path}
 Offer: {offer_summary}
-Price: {price_label}
+Price: {price_label} (Display Currency: {currency})
 
 Keep the EXACT same JSON keys, IDs, archetypes, intent_tags, audience tags, and friction values as this template:
 {json.dumps(base['blocks'], indent=2)}
@@ -431,7 +440,7 @@ Return ONLY valid JSON for the 'blocks' object (no markdown fences, no commentar
             headers={
                 "Authorization": f"Bearer {api_key.strip()}",
                 "Content-Type": "application/json",
-                "HTTP-Referer": "http://localhost:8502",
+                "HTTP-Referer": "https://adaptive-studio.streamlit.app",
                 "X-Title": "Apexmorph Adaptive Studio",
             },
             json={
