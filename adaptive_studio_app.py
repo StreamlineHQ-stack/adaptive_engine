@@ -25,6 +25,27 @@ st.set_page_config(
 repo = NicheRepository()
 exchange = LocalCollabExchange()
 
+FALLBACK_NICHE_PRIORS = {
+    "display_name": "Custom Vertical",
+    "total_conversions": 12,
+    "total_impressions": 40,
+    "behavioral_rules": {
+        "best_converting_traffic": "Instagram Reel / Short Hook (?intent=reel_hook)",
+    },
+    "archetypes": {
+        "hero": {
+            "mistake_hook": {"desc": "Call out common mistakes before buying", "alpha": 8.0, "beta": 12.0},
+            "timeline_hook": {"desc": "Clear timeline to first tangible result", "alpha": 9.0, "beta": 11.0},
+        },
+        "proof": {
+            "dm_screenshot": {"desc": "Authentic customer/client DM proof", "alpha": 8.5, "beta": 11.5},
+        },
+        "cta": {
+            "low_friction": {"desc": "Low-friction next step / audit / preview", "alpha": 9.5, "beta": 10.5},
+        },
+    },
+}
+
 
 def _sanitize_slug(raw_slug: str) -> str:
     cleaned = re.sub(r"[^a-z0-9-]+", "-", raw_slug.strip().lower())
@@ -43,6 +64,15 @@ def _format_offer_price(
     return format_usd_price(amount_usd, currency, fx_rates, show_usd_ref=show_usd_ref)
 
 
+def _get_safe_niche_priors(niche_path: str) -> dict:
+    priors = repo.get_niche_priors(niche_path)
+    if isinstance(priors, dict) and priors:
+        return priors
+    custom_priors = dict(FALLBACK_NICHE_PRIORS)
+    custom_priors["display_name"] = niche_path.replace(".", " · ").replace("_", " ").title()
+    return custom_priors
+
+
 # --- SIDEBAR CURRENCY & DOORWAY ROUTING ---
 fx_rates = get_usd_rates()
 currency_codes = list(CURRENCY_META.keys())
@@ -53,6 +83,7 @@ selected_currency = st.sidebar.selectbox(
     currency_codes,
     index=currency_codes.index("USD"),
     format_func=lambda code: CURRENCY_META[code]["label"],
+    key="sidebar_currency_select",
 )
 if selected_currency != "USD":
     st.sidebar.caption(
@@ -108,24 +139,25 @@ SEED_PAGES_USD = [
 if not repo.list_pages():
     for pid, bname, npath, offer, price_usd, price_suffix, disc in SEED_PAGES_USD:
         formatted_price = f"{format_usd_price(price_usd, selected_currency, fx_rates, show_usd_ref=False)}{price_suffix}"
-        repo.register_page(
-            generate_template_experience_graph(
-                pid,
-                bname,
-                npath,
-                offer,
-                formatted_price,
-                disc,
-                repo.get_niche_priors(npath),
-                currency=selected_currency,
-                fx_rates=fx_rates,
-            )
+        g = generate_template_experience_graph(
+            pid,
+            bname,
+            npath,
+            offer,
+            formatted_price,
+            disc,
+            _get_safe_niche_priors(npath),
+            currency=selected_currency,
+            fx_rates=fx_rates,
         )
+        g["priming_mode"] = "template"
+        repo.register_page(g)
 
 selected_mode_label = st.sidebar.selectbox(
     "Product Doorway (Role Isolation)",
     list(PRODUCT_MODES.keys()),
     index=0,
+    key="sidebar_mode_select",
 )
 mode_cfg = PRODUCT_MODES[selected_mode_label]
 is_creator_mode = mode_cfg["role"] == "creator"
@@ -141,13 +173,25 @@ filtered_pages = [
 if not filtered_pages:
     filtered_pages = all_pages
 
-default_page_idx = 0
 last_slug = st.session_state.pop("select_published_slug", None)
 if last_slug and last_slug in filtered_pages:
-    default_page_idx = filtered_pages.index(last_slug)
+    st.session_state["active_page_id"] = last_slug
 
+if (
+    "active_page_id" not in st.session_state
+    or st.session_state["active_page_id"] not in filtered_pages
+):
+    st.session_state["active_page_id"] = filtered_pages[0]
+
+default_page_idx = filtered_pages.index(st.session_state["active_page_id"])
 page_label = "Active Creator Smart-Bio" if is_creator_mode else "Active Business Landing Page"
-active_page_id = st.sidebar.selectbox(page_label, filtered_pages, index=default_page_idx)
+active_page_id = st.sidebar.selectbox(
+    page_label,
+    filtered_pages,
+    index=default_page_idx,
+    key="active_page_selectbox",
+)
+st.session_state["active_page_id"] = active_page_id
 active_page = repo.get_page(active_page_id)
 
 if active_page:
@@ -164,12 +208,35 @@ with st.sidebar.expander("⚙️ Engine & LLM Settings"):
     )
     model_id = st.text_input("Priming Model ID", value="google/gemini-4-hydrogen")
     if st.button("🔄 Reset All Demo Data & Priors", use_container_width=True):
+        st.session_state.pop("active_page_id", None)
+        st.session_state.pop("last_published_slug", None)
+        st.session_state.pop("last_priming_badge", None)
         repo.reset_to_defaults()
         exchange.reset_defaults()
         st.rerun()
 
 st.title(selected_mode_label)
 st.caption("Strict Mode Isolation · Individual Visitor Memory · Page Bandit · Shared Cross-Client Intelligence")
+
+# --- MOBILE & FAST QUICK-JUMP BAR ---
+if "active_nav_view" not in st.session_state:
+    st.session_state["active_nav_view"] = "live"
+
+
+def _set_nav_view(view_key: str) -> None:
+    st.session_state["active_nav_view"] = view_key
+
+
+def _render_priming_badge(page_obj: dict | None) -> None:
+    if not page_obj:
+        return
+    mode_tag = page_obj.get("priming_mode", "template")
+    if mode_tag == "llm":
+        st.caption("✨ Primed with OpenRouter LLM")
+    elif mode_tag == "llm_fallback":
+        st.caption("🛡️ Template Fallback (LLM unavailable or unconfigured)")
+    else:
+        st.caption("📐 Template Primed (Niche Priors)")
 
 
 def render_live_simulator_tab() -> None:
@@ -244,7 +311,7 @@ def render_live_simulator_tab() -> None:
         st.subheader("2. Log Visitor Outcome")
         c_btn1, c_btn2 = st.columns(2)
         with c_btn1:
-            if st.button("✅ Converted / Booked", type="primary", use_container_width=True):
+            if st.button("✅ Converted", type="primary", use_container_width=True):
                 repo.record_outcome(active_page_id, selected, True, context, traces)
                 st.toast("Conversion logged across Visitor Memory, Page & Niche Repository!")
                 st.rerun()
@@ -277,6 +344,7 @@ def render_live_simulator_tab() -> None:
 
     with col_phone:
         st.subheader("Live Smart-Bio Preview" if is_creator_mode else "Live Mobile Landing Page")
+        _render_priming_badge(active_page)
         with st.container(border=True):
             st.caption(f"🌐 `https://{active_page['page_id']}.apexmorph.app` · Visitor: `{visitor_id}`")
             st.markdown(f"### {selected['hero']['headline']}")
@@ -473,6 +541,9 @@ def render_business_deals_tab() -> None:
             "coach.business",
             "➕ Other (Custom Category)",
         ]
+        if st.session_state.pop("clear_deal_custom_cat", False):
+            st.session_state["deal_custom_cat"] = ""
+
         selected_cat = st.selectbox("Business Category", preset_categories, key="deal_cat_select")
         custom_cat = ""
         if selected_cat == "➕ Other (Custom Category)":
@@ -552,6 +623,7 @@ def render_business_deals_tab() -> None:
                     c_pct,
                     escrow_amt_usd,
                 )
+                st.session_state["clear_deal_custom_cat"] = True
                 st.success(f"Campaign live for '{b_name.strip()}'! Creators can now claim it in their doorway.")
                 st.rerun()
 
@@ -581,9 +653,14 @@ def render_build_page_tab() -> None:
     )
 
     if st.session_state.get("last_published_slug"):
+        badge_note = st.session_state.get("last_priming_badge", "")
         st.success(
-            f"Published `https://{st.session_state['last_published_slug']}.apexmorph.app`! It is now selectable in the sidebar."
+            f"Published `https://{st.session_state['last_published_slug']}.apexmorph.app`! "
+            f"{badge_note} It is now selectable in the sidebar."
         )
+
+    if st.session_state.pop("clear_build_custom_niche", False):
+        st.session_state["build_custom_niche"] = ""
 
     new_brand = st.text_input(
         "Creator Handle / Brand Name *" if is_creator_mode else "Business / Coach Name *",
@@ -604,7 +681,16 @@ def render_build_page_tab() -> None:
                 f"Slug `{clean_slug_preview}` already exists. Check overwrite below to replace it, or choose a new slug."
             )
 
-    new_niche = st.selectbox("Vertical Template", mode_cfg["niches"], key="build_niche_select")
+    vertical_choices = list(mode_cfg["niches"]) + ["➕ Other (Custom Vertical)"]
+    selected_vertical = st.selectbox("Vertical Template", vertical_choices, key="build_niche_select")
+    custom_vertical_raw = ""
+    if selected_vertical == "➕ Other (Custom Vertical)":
+        custom_vertical_raw = st.text_input(
+            "Custom Vertical Name *",
+            placeholder="e.g., local.lawn_care or coach.career",
+            key="build_custom_niche",
+        )
+
     new_offer = st.text_area(
         "Core Offer / Bio Hook",
         placeholder="e.g., Custom birthday shoutouts, viral transitions & local cafe collabs"
@@ -633,37 +719,70 @@ def render_build_page_tab() -> None:
         value=False,
         key="build_use_llm",
     )
+    if use_llm and api_key.strip():
+        st.caption("✨ Priming badge preview: Will attempt OpenRouter LLM priming")
+    elif use_llm:
+        st.caption("🛡️ Priming badge preview: No API key entered — will use Template Fallback")
+    else:
+        st.caption("📐 Priming badge preview: Template Primed")
 
     if st.button(f"⚡ Compile & Publish {entity_noun}", type="primary", use_container_width=True, key="build_submit_btn"):
         clean_slug = _sanitize_slug(new_slug_raw)
+        resolved_niche = (
+            _sanitize_slug(custom_vertical_raw)
+            if selected_vertical == "➕ Other (Custom Vertical)"
+            else selected_vertical
+        )
         if not new_brand.strip() or not clean_slug:
             st.error("Please provide both a Name and a valid Subdomain Slug (letters, numbers, or hyphens).")
+        elif selected_vertical == "➕ Other (Custom Vertical)" and not resolved_niche:
+            st.error("Please enter a valid Custom Vertical Name.")
         elif clean_slug in repo.state.get("pages", {}) and not overwrite_existing:
             st.error(
                 f"Page `{clean_slug}` already exists. Enable 'Overwrite existing page' or use a different slug."
             )
         else:
-            priors = repo.get_niche_priors(new_niche)
+            priors = _get_safe_niche_priors(resolved_niche)
             price_str = _format_offer_price(new_price_usd, selected_currency, fx_rates, show_usd_ref=False)
+            priming_mode = "template"
+            priming_badge = "[📐 Template Primed]"
+
             if use_llm and api_key.strip():
-                graph = generate_llm_experience_graph(
-                    api_key,
-                    model_id,
-                    clean_slug,
-                    new_brand.strip(),
-                    new_niche,
-                    new_offer.strip() or "Signature Offer",
-                    price_str,
-                    allow_disc,
-                    priors,
-                    currency=selected_currency,
-                    fx_rates=fx_rates,
-                )
+                try:
+                    graph = generate_llm_experience_graph(
+                        api_key,
+                        model_id,
+                        clean_slug,
+                        new_brand.strip(),
+                        resolved_niche,
+                        new_offer.strip() or "Signature Offer",
+                        price_str,
+                        allow_disc,
+                        priors,
+                        currency=selected_currency,
+                        fx_rates=fx_rates,
+                    )
+                    priming_mode = "llm"
+                    priming_badge = "[✨ Primed with OpenRouter LLM]"
+                except Exception:
+                    graph = generate_template_experience_graph(
+                        clean_slug,
+                        new_brand.strip(),
+                        resolved_niche,
+                        new_offer.strip() or "Signature Offer",
+                        price_str,
+                        allow_disc,
+                        priors,
+                        currency=selected_currency,
+                        fx_rates=fx_rates,
+                    )
+                    priming_mode = "llm_fallback"
+                    priming_badge = "[🛡️ Template Fallback (LLM error)]"
             else:
                 graph = generate_template_experience_graph(
                     clean_slug,
                     new_brand.strip(),
-                    new_niche,
+                    resolved_niche,
                     new_offer.strip() or "Signature Offer",
                     price_str,
                     allow_disc,
@@ -671,9 +790,18 @@ def render_build_page_tab() -> None:
                     currency=selected_currency,
                     fx_rates=fx_rates,
                 )
+                if use_llm and not api_key.strip():
+                    priming_mode = "llm_fallback"
+                    priming_badge = "[🛡️ Template Fallback (No API Key)]"
+
+            graph["priming_mode"] = priming_mode
             repo.register_page(graph)
+            if selected_vertical == "➕ Other (Custom Vertical)":
+                st.session_state["clear_build_custom_niche"] = True
             st.session_state["last_published_slug"] = clean_slug
+            st.session_state["last_priming_badge"] = priming_badge
             st.session_state["select_published_slug"] = clean_slug
+            st.session_state["active_nav_view"] = "live"
             st.rerun()
 
 
@@ -708,7 +836,7 @@ def render_cortex_tab() -> None:
         placeholder="e.g., Which headline and CTA are winning right now?",
     )
     if st.button("Ask Cortex") and cortex_q.strip():
-        niche_info = repo.get_niche_priors(active_page["niche_path"])
+        niche_info = _get_safe_niche_priors(active_page["niche_path"])
         best_hero = max(active_page["blocks"]["hero"], key=lambda x: x["alpha"] / (x["alpha"] + x["beta"]))
         best_cta = max(active_page["blocks"]["cta"], key=lambda x: x["alpha"] / (x["alpha"] + x["beta"]))
         h_rate = best_hero["alpha"] / (best_hero["alpha"] + best_hero["beta"]) * 100
@@ -742,37 +870,77 @@ def render_cortex_tab() -> None:
                     st.write(f"• {tr}")
 
 
-# --- STRICT ROLE-ISOLATED TAB ROUTING ---
-if is_creator_mode:
-    t_sim, t_deals, t_build, t_cortex = st.tabs([
-        "📱 Live Adaptive Smart-Bio",
-        "🤝 Claim Brand Deals & Wallet",
-        "🏗️ Create Smart-Bio Page",
-        "💬 Cortex & Audit Log",
-    ])
-    with t_sim:
-        render_live_simulator_tab()
-    with t_deals:
-        render_creator_deals_tab()
-    with t_build:
+# --- MOBILE QUICK-JUMP BAR + STRICT ROLE-ISOLATED TAB ROUTING ---
+q1, q2, q3 = st.columns(3)
+with q1:
+    st.button(
+        "📱 Live Adaptive",
+        key="quick_jump_live",
+        use_container_width=True,
+        type="primary" if st.session_state["active_nav_view"] == "live" else "secondary",
+        on_click=_set_nav_view,
+        args=("live",),
+    )
+with q2:
+    st.button(
+        "🤝 Local Deals",
+        key="quick_jump_deals",
+        use_container_width=True,
+        type="primary" if st.session_state["active_nav_view"] == "deals" else "secondary",
+        on_click=_set_nav_view,
+        args=("deals",),
+    )
+with q3:
+    st.button(
+        "🏗️ Create Page",
+        key="quick_jump_build",
+        use_container_width=True,
+        type="primary" if st.session_state["active_nav_view"] == "build" else "secondary",
+        on_click=_set_nav_view,
+        args=("build",),
+    )
+
+if st.session_state["active_nav_view"] != "live":
+    if st.session_state["active_nav_view"] == "deals":
+        st.info("Showing **Deals** view via Quick Jump (tap **📱 Live Adaptive** above to return to the full tab bar).")
+        if is_creator_mode:
+            render_creator_deals_tab()
+        else:
+            render_business_deals_tab()
+    elif st.session_state["active_nav_view"] == "build":
+        st.info("Showing **Create Page** view via Quick Jump (tap **📱 Live Adaptive** above to return to the full tab bar).")
         render_build_page_tab()
-    with t_cortex:
-        render_cortex_tab()
 else:
-    t_sim, t_deals, t_build, t_repo, t_cortex = st.tabs([
-        "📱 Live Adaptive Landing Page",
-        "🤝 Post Local Deals & Escrow",
-        "🏗️ Create Landing Page",
-        "🧠 Shared Niche Repository",
-        "💬 Cortex & Observability",
-    ])
-    with t_sim:
-        render_live_simulator_tab()
-    with t_deals:
-        render_business_deals_tab()
-    with t_build:
-        render_build_page_tab()
-    with t_repo:
-        render_niche_repo_tab()
-    with t_cortex:
-        render_cortex_tab()
+    if is_creator_mode:
+        t_sim, t_deals, t_build, t_cortex = st.tabs([
+            "📱 Live Adaptive Smart-Bio",
+            "🤝 Claim Brand Deals & Wallet",
+            "🏗️ Create Smart-Bio Page",
+            "💬 Cortex & Audit Log",
+        ])
+        with t_sim:
+            render_live_simulator_tab()
+        with t_deals:
+            render_creator_deals_tab()
+        with t_build:
+            render_build_page_tab()
+        with t_cortex:
+            render_cortex_tab()
+    else:
+        t_sim, t_deals, t_build, t_repo, t_cortex = st.tabs([
+            "📱 Live Adaptive Landing Page",
+            "🤝 Post Local Deals & Escrow",
+            "🏗️ Create Landing Page",
+            "🧠 Shared Niche Repository",
+            "💬 Cortex & Observability",
+        ])
+        with t_sim:
+            render_live_simulator_tab()
+        with t_deals:
+            render_business_deals_tab()
+        with t_build:
+            render_build_page_tab()
+        with t_repo:
+            render_niche_repo_tab()
+        with t_cortex:
+            render_cortex_tab()
