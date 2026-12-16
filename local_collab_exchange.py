@@ -7,7 +7,6 @@ from currency_utils import format_usd_price, get_usd_rates
 
 EXCHANGE_FILE = "local_collab_state.json"
 
-# All default monetary values are stored in USD ($)
 DEFAULT_CAMPAIGNS: List[Dict[str, Any]] = [
     {
         "campaign_id": "camp_glow_wknd",
@@ -23,6 +22,7 @@ DEFAULT_CAMPAIGNS: List[Dict[str, Any]] = [
         "escrow_balance": 150.0,
         "status": "ACTIVE",
         "claimed_by": ["riya_dances_vibe"],
+        "bounty_claimed_by": [],
         "promo_codes": {"riya_dances_vibe": "RIYA-AURA25"},
         "stats": {"clicks": 142, "redemptions": 19, "gross_gmv": 456.0},
     },
@@ -40,6 +40,7 @@ DEFAULT_CAMPAIGNS: List[Dict[str, Any]] = [
         "escrow_balance": 100.0,
         "status": "ACTIVE",
         "claimed_by": ["riya_dances_vibe", "arjun_tech_vault"],
+        "bounty_claimed_by": [],
         "promo_codes": {
             "riya_dances_vibe": "RIYA-BOGO",
             "arjun_tech_vault": "ARJUN-BREW",
@@ -60,6 +61,7 @@ DEFAULT_CAMPAIGNS: List[Dict[str, Any]] = [
         "escrow_balance": 300.0,
         "status": "ACTIVE",
         "claimed_by": ["arjun_tech_vault"],
+        "bounty_claimed_by": [],
         "promo_codes": {"arjun_tech_vault": "ARJUN-GLOW200"},
         "stats": {"clicks": 198, "redemptions": 24, "gross_gmv": 456.0},
     },
@@ -80,7 +82,10 @@ class LocalCollabExchange:
         if os.path.exists(self.filepath):
             try:
                 with open(self.filepath, "r", encoding="utf-8") as f:
-                    return json.load(f)
+                    data = json.load(f)
+                for camp in data.get("campaigns", []):
+                    camp.setdefault("bounty_claimed_by", [])
+                return data
             except Exception:
                 pass
         initial = {
@@ -132,6 +137,7 @@ class LocalCollabExchange:
             "escrow_balance": float(escrow_deposit),
             "status": "ACTIVE",
             "claimed_by": [],
+            "bounty_claimed_by": [],
             "promo_codes": {},
             "stats": {"clicks": 0, "redemptions": 0, "gross_gmv": 0.0},
         }
@@ -142,6 +148,7 @@ class LocalCollabExchange:
     def claim_campaign(self, campaign_id: str, creator_id: str) -> Optional[str]:
         for camp in self.state["campaigns"]:
             if camp["campaign_id"] == campaign_id:
+                camp.setdefault("bounty_claimed_by", [])
                 if creator_id not in camp["claimed_by"]:
                     camp["claimed_by"].append(creator_id)
                 prefix = creator_id.split("_")[0].upper()
@@ -152,11 +159,17 @@ class LocalCollabExchange:
                         "pending_escrow": 0.0,
                         "earned_total": 0.0,
                     }
-                if camp["base_bounty"] > 0:
+                if camp["base_bounty"] > 0 and creator_id not in camp["bounty_claimed_by"]:
                     self.state["creator_wallets"][creator_id]["pending_escrow"] += camp["base_bounty"]
                 self._save()
                 return code
         return None
+
+    def has_claimed_bounty(self, campaign_id: str, creator_id: str) -> bool:
+        for camp in self.state["campaigns"]:
+            if camp["campaign_id"] == campaign_id:
+                return creator_id in camp.get("bounty_claimed_by", [])
+        return False
 
     def release_promo_bounty(
         self,
@@ -168,16 +181,20 @@ class LocalCollabExchange:
         active_rates = fx_rates or get_usd_rates()
         for camp in self.state["campaigns"]:
             if camp["campaign_id"] == campaign_id:
+                camp.setdefault("bounty_claimed_by", [])
+                if creator_id in camp["bounty_claimed_by"]:
+                    return {"ok": False, "msg": "Reel promo bounty already claimed for this campaign."}
                 bounty = float(camp.get("base_bounty", 0.0))
                 if bounty <= 0:
                     return {"ok": False, "msg": "This campaign uses pure Pay-Per-Sale (no fixed bounty)."}
                 if camp["escrow_balance"] < bounty:
                     return {"ok": False, "msg": "Insufficient campaign escrow balance."}
-                camp["escrow_balance"] -= bounty
+                camp["escrow_balance"] = round(camp["escrow_balance"] - bounty, 2)
+                camp["bounty_claimed_by"].append(creator_id)
                 wallet = self.state["creator_wallets"].setdefault(
                     creator_id, {"pending_escrow": 0.0, "earned_total": 0.0}
                 )
-                wallet["pending_escrow"] = max(0.0, wallet["pending_escrow"] - bounty)
+                wallet["pending_escrow"] = round(max(0.0, wallet["pending_escrow"] - bounty), 2)
                 wallet["earned_total"] = round(wallet["earned_total"] + bounty, 2)
                 self.state["payout_ledger"].insert(
                     0,
@@ -205,10 +222,6 @@ class LocalCollabExchange:
         channel: str = "Online Checkout",
         platform_fee_pct: float = 10.0,
     ) -> Optional[Dict[str, Any]]:
-        """
-        Records a verified online order or in-store QR pass redemption in USD base,
-        splits revenue between Business, Creator, and Apexmorph, and updates telemetry.
-        """
         for camp in self.state["campaigns"]:
             if camp["campaign_id"] == campaign_id:
                 sale_amt = float(camp["deal_price"])

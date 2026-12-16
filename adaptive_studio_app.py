@@ -1,5 +1,6 @@
 import os
 import random
+import re
 import pandas as pd
 import streamlit as st
 from currency_utils import (
@@ -23,6 +24,24 @@ st.set_page_config(
 
 repo = NicheRepository()
 exchange = LocalCollabExchange()
+
+
+def _sanitize_slug(raw_slug: str) -> str:
+    cleaned = re.sub(r"[^a-z0-9-]+", "-", raw_slug.strip().lower())
+    cleaned = re.sub(r"-{2,}", "-", cleaned).strip("-")
+    return cleaned
+
+
+def _format_offer_price(
+    amount_usd: float,
+    currency: str,
+    fx_rates: dict,
+    show_usd_ref: bool = True,
+) -> str:
+    if amount_usd <= 0:
+        return "Free ($0)" if currency != "USD" else "Free"
+    return format_usd_price(amount_usd, currency, fx_rates, show_usd_ref=show_usd_ref)
+
 
 # --- SIDEBAR CURRENCY & DOORWAY ROUTING ---
 fx_rates = get_usd_rates()
@@ -78,7 +97,6 @@ PRODUCT_MODES = {
     },
 }
 
-# Seed demo pages on first boot using USD base prices
 SEED_PAGES_USD = [
     ("coach_aria_fit", "Coach Aria Fit", "coach.fitness", "90-Day Sustainable Fat Loss & Strength Coaching", 99.0, " / 90 Days", False),
     ("glowveda_skin", "Glowveda Botanicals", "ig_seller.skincare", "21-Day Niacinamide + Centella Barrier Repair Kit", 19.0, " Kit", True),
@@ -123,8 +141,13 @@ filtered_pages = [
 if not filtered_pages:
     filtered_pages = all_pages
 
+default_page_idx = 0
+last_slug = st.session_state.pop("select_published_slug", None)
+if last_slug and last_slug in filtered_pages:
+    default_page_idx = filtered_pages.index(last_slug)
+
 page_label = "Active Creator Smart-Bio" if is_creator_mode else "Active Business Landing Page"
-active_page_id = st.sidebar.selectbox(page_label, filtered_pages, index=0)
+active_page_id = st.sidebar.selectbox(page_label, filtered_pages, index=default_page_idx)
 active_page = repo.get_page(active_page_id)
 
 if active_page:
@@ -145,14 +168,10 @@ with st.sidebar.expander("⚙️ Engine & LLM Settings"):
         exchange.reset_defaults()
         st.rerun()
 
-# --- HEADER ---
 st.title(selected_mode_label)
 st.caption("Strict Mode Isolation · Individual Visitor Memory · Page Bandit · Shared Cross-Client Intelligence")
 
 
-# ==============================================================================
-# MODULAR SECTION RENDERERS (STRICT ROLE ISOLATION)
-# ==============================================================================
 def render_live_simulator_tab() -> None:
     if not active_page:
         st.info("Create a page in the Build tab first.")
@@ -345,13 +364,13 @@ def render_creator_deals_tab() -> None:
         )
 
         with st.container(border=True):
-            top_a, top_b = st.columns([2.2, 1])
+            top_a, top_b = st.columns([1.7, 1.3])
             with top_a:
                 st.markdown(f"**{camp['business_name']}** · `{camp['city_zone']}`")
                 st.markdown(f"#### {camp['deal_title']} (`{price_disp}`)")
                 st.caption(f"🏷️ **{camp['discount_badge']}** · 💰 **{payout_disp}**")
             with top_b:
-                st.metric("Campaign Redemptions", f"{camp['stats']['redemptions']} orders")
+                st.metric("Verified Sales", f"{camp['stats']['redemptions']} orders")
 
             is_claimed = creator_actor in camp["claimed_by"]
             if not is_claimed:
@@ -382,15 +401,24 @@ def render_creator_deals_tab() -> None:
                             st.rerun()
                 with b_col3:
                     if camp["base_bounty"] > 0:
-                        if st.button("🎬 Verify Reel & Claim Bounty", key=f"bounty_{cid}", use_container_width=True):
-                            out = exchange.release_promo_bounty(
-                                cid, creator_actor, currency=selected_currency, fx_rates=fx_rates
+                        already_claimed = exchange.has_claimed_bounty(cid, creator_actor)
+                        if already_claimed:
+                            st.button(
+                                "✅ Reel Bounty Claimed",
+                                key=f"bounty_{cid}",
+                                use_container_width=True,
+                                disabled=True,
                             )
-                            if out["ok"]:
-                                st.toast(out["msg"])
-                            else:
-                                st.warning(out["msg"])
-                            st.rerun()
+                        else:
+                            if st.button("🎬 Verify Reel & Claim Bounty", key=f"bounty_{cid}", use_container_width=True):
+                                out = exchange.release_promo_bounty(
+                                    cid, creator_actor, currency=selected_currency, fx_rates=fx_rates
+                                )
+                                if out["ok"]:
+                                    st.toast(out["msg"])
+                                else:
+                                    st.warning(out["msg"])
+                                st.rerun()
 
 
 def render_business_deals_tab() -> None:
@@ -399,12 +427,11 @@ def render_business_deals_tab() -> None:
         "Fund escrow-backed offers that local creators promote via tracked links and walk-in QR passes—zero upfront agency retainers."
     )
 
-    ex_col1, ex_col2 = st.columns([1.25, 1.1])
+    ex_col1, ex_col2 = st.columns([1.1, 1.25])
 
     with ex_col1:
         st.markdown("### Active Escrow Campaigns")
         for camp in exchange.state["campaigns"]:
-            cid = camp["campaign_id"]
             price_disp = format_usd_price(camp["deal_price"], selected_currency, fx_rates, show_usd_ref=selected_currency != "USD")
             escrow_disp = format_usd_price(camp["escrow_balance"], selected_currency, fx_rates, show_usd_ref=False)
             gmv_disp = format_usd_price(camp["stats"]["gross_gmv"], selected_currency, fx_rates, show_usd_ref=False)
@@ -417,7 +444,7 @@ def render_business_deals_tab() -> None:
             promoters = ", ".join(camp["claimed_by"]) if camp["claimed_by"] else "Open for creators"
 
             with st.container(border=True):
-                top_a, top_b = st.columns([2.2, 1])
+                top_a, top_b = st.columns([1.65, 1.35])
                 with top_a:
                     st.markdown(f"**{camp['business_name']}** · `{camp['city_zone']}`")
                     st.markdown(f"#### {camp['deal_title']} (`{price_disp}`)")
@@ -433,51 +460,100 @@ def render_business_deals_tab() -> None:
 
     with ex_col2:
         st.markdown("### Publish New Local Business Deal (USD Base)")
-        with st.form("new_local_deal_form"):
-            b_name = st.text_input("Local Business Name", value=active_page["brand_name"])
-            b_zone = st.text_input("Neighborhood / City", placeholder="e.g., Greater Kailash, New Delhi")
-            b_niche = st.selectbox("Business Category", ["local.salon", "local.cafe", "ig_seller.skincare", "coach.fitness"])
-            d_title = st.text_input("Special Deal / Flash Offer", placeholder="e.g., Flat 30% Off Weekend Brunch for 2")
-            d_badge = st.text_input("Promo Badge Copy", placeholder="e.g., Weekend Flash Pass · Limited to 50 Redemptions")
+        preset_categories = [
+            "local.restaurant",
+            "local.cafe",
+            "local.salon",
+            "local.gym_studio",
+            "local.retail_boutique",
+            "local.clinic_wellness",
+            "ig_seller.skincare",
+            "ig_seller.apparel",
+            "coach.fitness",
+            "coach.business",
+            "➕ Other (Custom Category)",
+        ]
+        selected_cat = st.selectbox("Business Category", preset_categories, key="deal_cat_select")
+        custom_cat = ""
+        if selected_cat == "➕ Other (Custom Category)":
+            custom_cat = st.text_input(
+                "Custom Category Name *",
+                placeholder="e.g., local.ramen_bar or local.pet_spa",
+                key="deal_custom_cat",
+            )
 
-            p1, p2 = st.columns(2)
-            with p1:
-                d_price_usd = st.number_input("Deal Selling Price (USD $)", min_value=1.0, value=12.0, step=1.0)
-                c_pct = st.number_input("Creator Pay-Per-Sale (%)", min_value=5.0, max_value=50.0, value=15.0, step=1.0)
-            with p2:
-                b_bounty_usd = st.number_input("Fixed Reel Bounty (USD $, optional)", min_value=0.0, value=5.0, step=1.0)
-                escrow_amt_usd = st.number_input("Escrow Deposit (USD $)", min_value=10.0, value=100.0, step=10.0)
+        b_name = st.text_input(
+            "Local Business Name *",
+            value=active_page["brand_name"],
+            key="deal_biz_name",
+        )
+        b_zone = st.text_input(
+            "Neighborhood / City",
+            placeholder="e.g., Greater Kailash, New Delhi",
+            key="deal_city_zone",
+        )
+        d_title = st.text_input(
+            "Special Deal / Flash Offer *",
+            placeholder="e.g., Flat 30% Off Weekend Brunch for 2",
+            key="deal_title_input",
+        )
+        d_badge = st.text_input(
+            "Promo Badge Copy",
+            placeholder="e.g., Weekend Flash Pass · Limited to 50 Redemptions",
+            key="deal_badge_input",
+        )
 
-            if selected_currency != "USD":
-                st.caption(
-                    f"Converted Preview ({selected_currency}): Deal {format_usd_price(d_price_usd, selected_currency, fx_rates, show_usd_ref=False)} · "
-                    f"Bounty {format_usd_price(b_bounty_usd, selected_currency, fx_rates, show_usd_ref=False)} · "
-                    f"Escrow {format_usd_price(escrow_amt_usd, selected_currency, fx_rates, show_usd_ref=False)}"
+        p1, p2 = st.columns(2)
+        with p1:
+            d_price_usd = st.number_input("Deal Selling Price (USD $)", min_value=1.0, value=12.0, step=1.0, key="deal_price_usd")
+            c_pct = st.number_input("Creator Pay-Per-Sale (%)", min_value=5.0, max_value=50.0, value=15.0, step=1.0, key="deal_comm_pct")
+        with p2:
+            b_bounty_usd = st.number_input("Fixed Reel Bounty (USD $, optional)", min_value=0.0, value=5.0, step=1.0, key="deal_bounty_usd")
+            escrow_amt_usd = st.number_input("Escrow Deposit (USD $)", min_value=10.0, value=100.0, step=10.0, key="deal_escrow_usd")
+
+        if selected_currency != "USD":
+            st.caption(
+                f"Converted Preview ({selected_currency}): Deal {format_usd_price(d_price_usd, selected_currency, fx_rates, show_usd_ref=False)} · "
+                f"Bounty {format_usd_price(b_bounty_usd, selected_currency, fx_rates, show_usd_ref=False)} · "
+                f"Escrow {format_usd_price(escrow_amt_usd, selected_currency, fx_rates, show_usd_ref=False)}"
+            )
+
+        if st.button("🚀 Launch Deal & Open to Local Creators", type="primary", use_container_width=True, key="launch_deal_btn"):
+            missing = []
+            if not b_name.strip():
+                missing.append("Local Business Name")
+            if not d_title.strip():
+                missing.append("Special Deal / Flash Offer")
+            resolved_niche = (
+                _sanitize_slug(custom_cat)
+                if selected_cat == "➕ Other (Custom Category)"
+                else selected_cat
+            )
+            if selected_cat == "➕ Other (Custom Category)" and not resolved_niche:
+                missing.append("Custom Category Name")
+
+            if missing:
+                st.error(f"Missing required field(s): {', '.join(missing)}.")
+            else:
+                p_label = (
+                    f"Hybrid (${b_bounty_usd:.0f} Reel Bounty + {c_pct:.0f}% Per Sale)"
+                    if b_bounty_usd > 0
+                    else f"Pay-Per-Sale ({c_pct:.0f}% Per Sale)"
                 )
-
-            if st.form_submit_button("🚀 Launch Deal & Open to Local Creators", type="primary"):
-                if not b_name.strip() or not d_title.strip():
-                    st.error("Enter both the Business Name and Deal Title.")
-                else:
-                    p_label = (
-                        f"Hybrid (${b_bounty_usd:.0f} Reel Bounty + {c_pct:.0f}% Per Sale)"
-                        if b_bounty_usd > 0
-                        else f"Pay-Per-Sale ({c_pct:.0f}% Per Sale)"
-                    )
-                    exchange.create_campaign(
-                        b_name.strip(),
-                        b_niche,
-                        b_zone.strip() or "Local Metro",
-                        d_title.strip(),
-                        d_price_usd,
-                        d_badge.strip() or "Special Creator Offer",
-                        p_label,
-                        b_bounty_usd,
-                        c_pct,
-                        escrow_amt_usd,
-                    )
-                    st.success(f"Campaign live for '{b_name.strip()}'! Creators can now claim it in their doorway.")
-                    st.rerun()
+                exchange.create_campaign(
+                    b_name.strip(),
+                    resolved_niche,
+                    b_zone.strip() or "Local Metro",
+                    d_title.strip(),
+                    d_price_usd,
+                    d_badge.strip() or "Special Creator Offer",
+                    p_label,
+                    b_bounty_usd,
+                    c_pct,
+                    escrow_amt_usd,
+                )
+                st.success(f"Campaign live for '{b_name.strip()}'! Creators can now claim it in their doorway.")
+                st.rerun()
 
         st.divider()
         st.markdown(f"### Live Split-Payout Ledger ({selected_currency})")
@@ -504,70 +580,101 @@ def render_build_page_tab() -> None:
         "Automatically inherits proven conversion priors for your niche so your page launches pre-trained on Day 1."
     )
 
-    with st.form("create_page_form"):
-        c1, c2 = st.columns(2)
-        with c1:
-            new_brand = st.text_input(
-                "Creator Handle / Brand Name" if is_creator_mode else "Business / Coach Name",
-                placeholder="e.g., Kabir Dance Crew" if is_creator_mode else "e.g., Coach Rohan Fit",
-            )
-            new_slug = st.text_input("Subdomain Slug (*.apexmorph.app)", placeholder="e.g., kabirdance")
-            new_niche = st.selectbox("Vertical Template", mode_cfg["niches"])
-        with c2:
-            new_offer = st.text_area(
-                "Core Offer / Bio Hook",
-                placeholder="e.g., Custom birthday shoutouts, viral transitions & local cafe collabs"
-                if is_creator_mode
-                else "e.g., 90-Day Sustainable Fat Loss & Strength Coaching",
-            )
-            new_price_usd = st.number_input("Base Offer Price (USD $)", min_value=0.0, value=9.0, step=1.0)
-            allow_disc = st.checkbox("Policy Guardrail: Allow Session Perk / Bonus Banner on Hesitation", value=True)
+    if st.session_state.get("last_published_slug"):
+        st.success(
+            f"Published `https://{st.session_state['last_published_slug']}.apexmorph.app`! It is now selectable in the sidebar."
+        )
 
-        if selected_currency != "USD":
-            st.caption(
-                f"Converted Offer Price: {format_usd_price(new_price_usd, selected_currency, fx_rates, show_usd_ref=True)}"
+    new_brand = st.text_input(
+        "Creator Handle / Brand Name *" if is_creator_mode else "Business / Coach Name *",
+        placeholder="e.g., Kabir Dance Crew" if is_creator_mode else "e.g., Coach Rohan Fit",
+        key="build_brand_input",
+    )
+    new_slug_raw = st.text_input(
+        "Subdomain Slug (*.apexmorph.app) *",
+        placeholder="e.g., kabirdance",
+        key="build_slug_input",
+    )
+    clean_slug_preview = _sanitize_slug(new_slug_raw)
+    if new_slug_raw.strip():
+        preview_slug = clean_slug_preview or "your-page"
+        st.caption(f"Preview URL: `https://{preview_slug}.apexmorph.app`")
+        if clean_slug_preview in repo.state.get("pages", {}):
+            st.warning(
+                f"Slug `{clean_slug_preview}` already exists. Check overwrite below to replace it, or choose a new slug."
             )
 
-        use_llm = st.checkbox("Use OpenRouter LLM for Custom Primed Reasoning (requires API key in sidebar)", value=False)
-        submitted = st.form_submit_button(f"⚡ Compile & Publish {entity_noun}", type="primary")
+    new_niche = st.selectbox("Vertical Template", mode_cfg["niches"], key="build_niche_select")
+    new_offer = st.text_area(
+        "Core Offer / Bio Hook",
+        placeholder="e.g., Custom birthday shoutouts, viral transitions & local cafe collabs"
+        if is_creator_mode
+        else "e.g., 90-Day Sustainable Fat Loss & Strength Coaching",
+        key="build_offer_input",
+    )
+    new_price_usd = st.number_input("Base Offer Price (USD $)", min_value=0.0, value=9.0, step=1.0, key="build_price_usd")
+    allow_disc = st.checkbox(
+        "Policy Guardrail: Allow Session Perk / Bonus Banner on Hesitation",
+        value=True,
+        key="build_allow_disc",
+    )
+    overwrite_existing = st.checkbox(
+        "Overwrite existing page if slug already exists",
+        value=False,
+        key="build_overwrite_slug",
+    )
 
-        if submitted:
-            if not new_brand.strip() or not new_slug.strip():
-                st.error("Please provide both a Name and a Subdomain Slug.")
-            else:
-                clean_slug = new_slug.strip().lower().replace(" ", "_")
-                priors = repo.get_niche_priors(new_niche)
-                price_str = format_usd_price(new_price_usd, selected_currency, fx_rates, show_usd_ref=False)
-                if use_llm and api_key.strip():
-                    graph = generate_llm_experience_graph(
-                        api_key,
-                        model_id,
-                        clean_slug,
-                        new_brand.strip(),
-                        new_niche,
-                        new_offer.strip() or "Signature Offer",
-                        price_str,
-                        allow_disc,
-                        priors,
-                        currency=selected_currency,
-                        fx_rates=fx_rates,
-                    )
-                else:
-                    graph = generate_template_experience_graph(
-                        clean_slug,
-                        new_brand.strip(),
-                        new_niche,
-                        new_offer.strip() or "Signature Offer",
-                        price_str,
-                        allow_disc,
-                        priors,
-                        currency=selected_currency,
-                        fx_rates=fx_rates,
-                    )
-                repo.register_page(graph)
-                st.success(
-                    f"Published `https://{clean_slug}.apexmorph.app`! Select it in the left sidebar."
+    st.caption(
+        f"Display Price Preview: {_format_offer_price(new_price_usd, selected_currency, fx_rates, show_usd_ref=True)}"
+    )
+
+    use_llm = st.checkbox(
+        "Use OpenRouter LLM for Custom Primed Reasoning (requires API key in sidebar)",
+        value=False,
+        key="build_use_llm",
+    )
+
+    if st.button(f"⚡ Compile & Publish {entity_noun}", type="primary", use_container_width=True, key="build_submit_btn"):
+        clean_slug = _sanitize_slug(new_slug_raw)
+        if not new_brand.strip() or not clean_slug:
+            st.error("Please provide both a Name and a valid Subdomain Slug (letters, numbers, or hyphens).")
+        elif clean_slug in repo.state.get("pages", {}) and not overwrite_existing:
+            st.error(
+                f"Page `{clean_slug}` already exists. Enable 'Overwrite existing page' or use a different slug."
+            )
+        else:
+            priors = repo.get_niche_priors(new_niche)
+            price_str = _format_offer_price(new_price_usd, selected_currency, fx_rates, show_usd_ref=False)
+            if use_llm and api_key.strip():
+                graph = generate_llm_experience_graph(
+                    api_key,
+                    model_id,
+                    clean_slug,
+                    new_brand.strip(),
+                    new_niche,
+                    new_offer.strip() or "Signature Offer",
+                    price_str,
+                    allow_disc,
+                    priors,
+                    currency=selected_currency,
+                    fx_rates=fx_rates,
                 )
+            else:
+                graph = generate_template_experience_graph(
+                    clean_slug,
+                    new_brand.strip(),
+                    new_niche,
+                    new_offer.strip() or "Signature Offer",
+                    price_str,
+                    allow_disc,
+                    priors,
+                    currency=selected_currency,
+                    fx_rates=fx_rates,
+                )
+            repo.register_page(graph)
+            st.session_state["last_published_slug"] = clean_slug
+            st.session_state["select_published_slug"] = clean_slug
+            st.rerun()
 
 
 def render_niche_repo_tab() -> None:
@@ -635,9 +742,7 @@ def render_cortex_tab() -> None:
                     st.write(f"• {tr}")
 
 
-# ==============================================================================
-# STRICT ROLE-ISOLATED TAB ROUTING
-# ==============================================================================
+# --- STRICT ROLE-ISOLATED TAB ROUTING ---
 if is_creator_mode:
     t_sim, t_deals, t_build, t_cortex = st.tabs([
         "📱 Live Adaptive Smart-Bio",
